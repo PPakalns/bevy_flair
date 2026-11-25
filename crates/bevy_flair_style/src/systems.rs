@@ -26,9 +26,10 @@ use bevy_picking::hover::Hovered;
 use bevy_text::{FontSize, TextFont};
 use bevy_time::Time;
 use bevy_ui::prelude::*;
-use bevy_utils::once;
+use bevy_utils::{Parallel, once};
 use bevy_window::{PrimaryWindow, RequestRedraw, Window, WindowEvent};
 use rustc_hash::FxHashSet;
+use std::fmt::Write;
 use tracing::{debug, trace, warn};
 
 pub(crate) use apply_computed_values::*;
@@ -630,11 +631,13 @@ pub(crate) fn set_animation_computed_values(
 pub(crate) fn compute_property_values(
     styled_children: StyledChildren,
     property_values_copy_query: Query<&StylePropertyValuesCopy>,
+    classes_query: Query<&ClassList>,
     mut properties_query: Query<(NameOrEntity, &mut StyleProperties, &mut StyleMarkers)>,
     static_property_maps: Res<StaticPropertyMaps>,
     app_type_registry: Res<AppTypeRegistry>,
     property_registry: Res<PropertyRegistry>,
     global_change_detection: Res<GlobalChangeDetection>,
+    warned_missing_copies: Local<Parallel<EntityHashSet>>,
     #[cfg(feature = "detailed_trace")] debug_helper: PropertyIdDebugHelperParam,
 ) {
     let type_registry = app_type_registry.0.read();
@@ -672,8 +675,31 @@ pub(crate) fn compute_property_values(
                 || {
                     styled_children
                         .iter_ancestors(entity.entity)
-                        .filter_map(|ancestor| property_values_copy_query.get(ancestor).ok())
-                        .map(|copy| &copy.0)
+                        .filter_map(|ancestor| {
+                            match property_values_copy_query.get(ancestor) {
+                                Ok(copy) => Some(&copy.0),
+                                Err(_) => {
+                                    if warned_missing_copies.borrow_local_mut().insert(ancestor) {
+                                        let mut classes = String::new();
+                                        if let Ok(own) = classes_query.get(ancestor) {
+                                            let _ = write!(classes, "{own}");
+                                        }
+                                        for parent in styled_children.iter_ancestors(ancestor) {
+                                            if let Ok(parent_classes) = classes_query.get(parent) {
+                                                if !classes.is_empty() {
+                                                    classes.push_str(" | ");
+                                                }
+                                                let _ = write!(classes, "{parent_classes}");
+                                            }
+                                        }
+                                        warn!(
+                                            "Ancestor {ancestor} missing StylePropertyValuesCopy (classes: '{classes}'); skipping for inheritance"
+                                        );
+                                    }
+                                    None
+                                }
+                            }
+                        })
                 },
             );
             #[cfg(feature = "detailed_trace")]
