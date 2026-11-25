@@ -672,7 +672,8 @@ pub(crate) fn compute_property_values(
                 || {
                     styled_children
                         .iter_ancestors(entity.entity)
-                        .map(|ancestor| &property_values_copy_query.get(ancestor).unwrap().0)
+                        .filter_map(|ancestor| property_values_copy_query.get(ancestor).ok())
+                        .map(|copy| &copy.0)
                 },
             );
             #[cfg(feature = "detailed_trace")]
