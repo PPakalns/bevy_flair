@@ -233,6 +233,27 @@ impl StyleProperties {
                 (ComputedValue::Value(from_value), ComputedValue::Value(to_value)) => {
                     (from_value, to_value)
                 }
+                (_, ComputedValue::Ignore) => {
+                    // Styles stop writing this property, so a running transition must stop too.
+                    // It's removed rather than canceled, because canceled transitions
+                    // still write their target value once.
+                    if let Some(transition) = self.transitions.remove(&property_id)
+                        && !matches!(
+                            transition.state,
+                            TransitionState::Canceled | TransitionState::Finished
+                        )
+                    {
+                        trace!(
+                            "Removing transition on ignored '{property_id:?}': '{transition:?}'"
+                        );
+                        self.pending_transition_events
+                            .push(TransitionEvent::new_from_transition(
+                                TransitionEventType::Canceled,
+                                &transition,
+                            ));
+                    }
+                    continue;
+                }
                 (ComputedValue::Value(from_value), ComputedValue::None) => {
                     let canonical_name = property_registry[property_id].canonical_name();
                     warn!(
@@ -409,12 +430,11 @@ impl StyleProperties {
                 }
             }
             // Apply new_value if is Some(_)
-            if let Some(new_value) = new_value {
-                if let ComputedValue::Value(new_value) = new_value {
-                    apply_change_fn(property_id, new_value);
-                } else {
-                    invalid_property_value_fn(property_id);
-                }
+            match new_value {
+                Some(ComputedValue::Value(new_value)) => apply_change_fn(property_id, new_value),
+                Some(ComputedValue::None) => invalid_property_value_fn(property_id),
+                // Ignored properties are never written; the component keeps its value.
+                Some(ComputedValue::Ignore) | None => {}
             }
         }
     }
@@ -800,8 +820,8 @@ mod tests {
     use bevy_ecs::component::Component;
     use bevy_ecs::entity::Entity;
     use bevy_flair_core::{
-        ComponentProperties, PropertiesHashMap, PropertyCanonicalName, PropertyRegistry,
-        PropertyValue, ReflectValue,
+        ComponentProperties, ComputedValue, PropertiesHashMap, PropertyCanonicalName,
+        PropertyRegistry, PropertyValue, ReflectValue,
     };
     use bevy_reflect::{Reflect, TypeRegistry};
     use std::mem;
@@ -1074,6 +1094,104 @@ mod tests {
         assert_eq!(
             apply_computed_values!(grand_child),
             values![PROPERTY_2 => 2.0, INHERITED_PROPERTY => 4000.0]
+        );
+    }
+
+    #[test]
+    fn ignored_values_are_never_applied() {
+        let mut properties = new_properties();
+
+        // `apply_computed_values!` panics if the invalid value callback is called,
+        // so these also check that no "Cannot set property to None" path is taken.
+        set_property_values_and_compute!(properties, { PROPERTY_1 => 1.0, PROPERTY_2 => PropertyValue::Ignore });
+        assert_eq!(
+            apply_computed_values!(properties),
+            values![PROPERTY_1 => 1.0]
+        );
+        assert_eq!(
+            properties.computed_values[property_id!(PROPERTY_2)],
+            ComputedValue::Ignore
+        );
+
+        // Switching from a value to ignore doesn't write anything (no reset to initial).
+        set_property_values_and_compute!(properties, { PROPERTY_1 => PropertyValue::Ignore, PROPERTY_2 => PropertyValue::Ignore });
+        assert_eq!(apply_computed_values!(properties), values![]);
+
+        // Switching from ignore to a value applies it as usual.
+        set_property_values_and_compute!(properties, { PROPERTY_1 => 5.0, PROPERTY_2 => PropertyValue::Ignore });
+        assert_eq!(
+            apply_computed_values!(properties),
+            values![PROPERTY_1 => 5.0]
+        );
+    }
+
+    #[test]
+    fn inherit_from_ignored_ancestor_is_none() {
+        let mut root = new_properties();
+        let mut child = new_properties();
+
+        set_property_values_and_compute!(root, { PROPERTY_2 => PropertyValue::Ignore });
+        set_property_values_and_compute!(child, [root], { PROPERTY_2 => PropertyValue::Inherit });
+
+        assert_eq!(apply_computed_values!(root), values![]);
+        assert_eq!(apply_computed_values!(child), values![]);
+        assert_eq!(
+            child.computed_values[property_id!(PROPERTY_2)],
+            ComputedValue::None
+        );
+    }
+
+    #[test]
+    fn switching_to_ignore_stops_running_transition() {
+        let mut properties = new_properties();
+        properties.set_transition_options(PropertiesHashMap::from_iter(properties! {
+            PROPERTY_1 => TRANSITION_5_SECONDS,
+        }));
+
+        set_property_values_and_compute!(properties, { PROPERTY_1 => 1.0 });
+        assert_eq!(
+            apply_computed_values!(properties),
+            values![PROPERTY_1 => 1.0]
+        );
+
+        // Starts a transition [1.0-6.0]
+        set_property_values_and_compute!(properties, { PROPERTY_1 => 6.0 });
+        assert_eq!(apply_computed_values!(properties), values![]);
+        properties.tick_animations(Duration::from_secs(1));
+        set_property_values_and_compute!(properties);
+        assert_eq!(
+            apply_computed_values!(properties),
+            values![PROPERTY_1 => 2.0]
+        );
+        assert_eq!(properties.running_transitions().count(), 1);
+        properties.pending_transition_events.clear();
+
+        // Switching to ignore removes the transition and writes nothing.
+        set_property_values_and_compute!(properties, { PROPERTY_1 => PropertyValue::Ignore });
+        assert_eq!(properties.running_transitions().count(), 0);
+        assert_eq!(apply_computed_values!(properties), values![]);
+        assert_eq!(
+            mem::take(&mut properties.pending_transition_events),
+            vec![TransitionEvent {
+                entity: Entity::PLACEHOLDER,
+                event_type: TransitionEventType::Canceled,
+                property_id: property_id!(PROPERTY_1),
+                from: value!(1.0),
+                to: value!(6.0),
+            }]
+        );
+
+        // Later frames don't write anything either.
+        properties.tick_animations(Duration::from_secs(1));
+        set_property_values_and_compute!(properties);
+        assert_eq!(apply_computed_values!(properties), values![]);
+
+        // Going back to a value from ignore doesn't start a transition.
+        set_property_values_and_compute!(properties, { PROPERTY_1 => 3.0 });
+        assert_eq!(properties.running_transitions().count(), 0);
+        assert_eq!(
+            apply_computed_values!(properties),
+            values![PROPERTY_1 => 3.0]
         );
     }
 

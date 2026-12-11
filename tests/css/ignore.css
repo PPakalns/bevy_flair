@@ -1,0 +1,15 @@
+text {
+    color: white;
+}
+
+.dark text {
+    color: blue;
+}
+
+text.colored {
+    color: red;
+}
+
+text.code {
+    color: -bevy-ignore;
+}

@@ -9,6 +9,7 @@ macro_rules! map_property_value {
             PropertyValue::Unset => PropertyValue::Unset,
             PropertyValue::Inherit => PropertyValue::Inherit,
             PropertyValue::Initial => PropertyValue::Initial,
+            PropertyValue::Ignore => PropertyValue::Ignore,
             PropertyValue::Value(value) => PropertyValue::Value(($on_value)(value)),
         }
     };
@@ -27,6 +28,9 @@ pub enum PropertyValue<T = ReflectValue> {
     Inherit,
     /// Uses the `initial` value, which basically means the default value for the property.
     Initial,
+    /// The property is never written by styles (`-bevy-ignore` in CSS).
+    /// The component keeps whatever value it holds, so code can own it.
+    Ignore,
     /// Specific value specified.
     Value(T),
 }
@@ -99,6 +103,10 @@ impl PropertyValue {
             }
             PropertyValue::Inherit => {
                 for ancestor_property in parent_resolver.ancestors() {
+                    if matches!(ancestor_property, PropertyValue::Ignore) {
+                        // Nothing to inherit from an ignored ancestor
+                        return ComputedValue::None;
+                    }
                     if !matches!(ancestor_property, PropertyValue::Inherit) {
                         return ancestor_property.compute(PropertyValueComputeContext {
                             unset: &PropertyValue::None,
@@ -111,6 +119,16 @@ impl PropertyValue {
                 ComputedValue::None
             }
             PropertyValue::Initial => ComputedValue::Value(initial_value.clone()),
+            PropertyValue::Ignore => {
+                static LOGGED: std::sync::Once = std::sync::Once::new();
+                LOGGED.call_once(|| {
+                    tracing::error!(
+                        "`unset` value of a property is `Ignore`, which is not supported. \
+                         Treating it as no value."
+                    );
+                });
+                ComputedValue::None
+            }
             PropertyValue::Value(value) => ComputedValue::Value(value.clone()),
         }
     }
@@ -129,6 +147,10 @@ impl PropertyValue {
                 let ancestors = context.ancestors.ancestors();
 
                 for ancestor_property in ancestors {
+                    if matches!(ancestor_property, PropertyValue::Ignore) {
+                        // Nothing to inherit from an ignored ancestor
+                        return ComputedValue::None;
+                    }
                     if !matches!(ancestor_property, PropertyValue::Inherit) {
                         return ancestor_property.compute(context);
                     }
@@ -137,6 +159,7 @@ impl PropertyValue {
                 ComputedValue::None
             }
             PropertyValue::Initial => ComputedValue::Value(context.initial.clone()),
+            PropertyValue::Ignore => ComputedValue::Ignore,
             PropertyValue::Value(value) => ComputedValue::Value(value.clone()),
         }
     }
@@ -154,6 +177,8 @@ pub enum ComputedValue {
     /// Unset value
     #[default]
     None,
+    /// The property must not be written by styles (`-bevy-ignore` in CSS).
+    Ignore,
     /// Specific Value
     Value(ReflectValue),
 }
@@ -163,6 +188,12 @@ impl ComputedValue {
     #[inline]
     pub fn is_none(&self) -> bool {
         matches!(self, ComputedValue::None)
+    }
+
+    /// Returns true if [`ComputedValue`] is `Ignore`.
+    #[inline]
+    pub fn is_ignore(&self) -> bool {
+        matches!(self, ComputedValue::Ignore)
     }
 
     /// Returns true if [`ComputedValue`] is `Value`.
@@ -175,7 +206,7 @@ impl ComputedValue {
     #[inline]
     pub fn or(self, b: ComputedValue) -> ComputedValue {
         match self {
-            x @ Self::Value(_) => x,
+            x @ (Self::Value(_) | Self::Ignore) => x,
             Self::None => b,
         }
     }
@@ -184,7 +215,7 @@ impl ComputedValue {
     pub fn into_option(self) -> Option<ReflectValue> {
         match self {
             ComputedValue::Value(v) => Some(v),
-            ComputedValue::None => None,
+            ComputedValue::None | ComputedValue::Ignore => None,
         }
     }
 
@@ -192,7 +223,7 @@ impl ComputedValue {
     pub fn expect(self, msg: &str) -> ReflectValue {
         match self {
             ComputedValue::Value(v) => v,
-            ComputedValue::None => panic!("{msg}"),
+            ComputedValue::None | ComputedValue::Ignore => panic!("{msg}"),
         }
     }
 }
@@ -301,6 +332,44 @@ mod tests {
                 ancestors: &|| parents.clone(),
             }),
             ComputedValue::Value(ReflectValue::Usize(13))
+        );
+
+        // Ignore => ComputedValue::Ignore
+        assert_eq!(
+            PropertyValue::Ignore.compute(context),
+            ComputedValue::Ignore
+        );
+
+        // An `unset` value of `Ignore` is not supported: no value (and an error is logged once)
+        assert_eq!(
+            PropertyValue::Unset.compute(PropertyValueComputeContext {
+                unset: &PropertyValue::Ignore,
+                ..context
+            }),
+            ComputedValue::None
+        );
+
+        // Inherit from an ignored ancestor => None, even if a further ancestor has a value
+        let parents = [
+            PropertyValue::Inherit,
+            PropertyValue::Ignore,
+            PropertyValue::Value(ReflectValue::Usize(13)),
+        ];
+        assert_eq!(
+            PropertyValue::Inherit.compute(PropertyValueComputeContext {
+                unset: &unset_value,
+                initial: &initial_value,
+                ancestors: &|| parents.clone(),
+            }),
+            ComputedValue::None
+        );
+        assert_eq!(
+            PropertyValue::Unset.compute(PropertyValueComputeContext {
+                unset: &unset_value_inherit,
+                initial: &initial_value,
+                ancestors: &|| parents.clone(),
+            }),
+            ComputedValue::None
         );
 
         // Unset in an ancestor doesn't recursively solve into itself

@@ -1645,6 +1645,11 @@ mod tests {
             "column-gap" => Val::Px(20.0),
             "row-gap" => Val::Px(30.0),
         });
+
+        test_shorthand_property!("gap", "-bevy-ignore", {
+            "column-gap" => PropertyValue::Ignore,
+            "row-gap" => PropertyValue::Ignore,
+        });
     }
 
     #[test]

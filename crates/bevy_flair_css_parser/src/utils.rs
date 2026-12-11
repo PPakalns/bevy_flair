@@ -25,6 +25,7 @@ pub(crate) fn parse_property_global_keyword<T>(
         "unset" => PropertyValue::Unset,
         "inherit" => PropertyValue::Inherit,
         "initial" => PropertyValue::Initial,
+        "-bevy-ignore" => PropertyValue::Ignore,
         _ => {
             return Err(CssError::new_unlocated(error_codes::INVALID_TOKEN, "Invalid property value token"));
         }
@@ -37,6 +38,7 @@ pub(crate) fn parse_property_global_keyword<T>(
 /// - `unset`
 /// - `inherit`
 /// - `initial`
+/// - `-bevy-ignore` (bevy_flair extension: styles never write the property)
 ///
 /// If none of these match, it falls back to the provided `value_parser`
 /// to parse the property as a typed value `T`.

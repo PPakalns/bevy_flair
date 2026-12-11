@@ -1121,6 +1121,11 @@ mod tests {
             let (value, _) = expect_property_name!(property, $property_name);
             assert_eq!(value, bevy_flair_core::PropertyValue::Inherit);
         }};
+        ($properties:expr, $property_name:literal, ignore) => {{
+            let property = $properties.expect_one();
+            let (value, _) = expect_property_name!(property, $property_name);
+            assert_eq!(value, bevy_flair_core::PropertyValue::Ignore);
+        }};
         ($properties:expr, $property_name:literal, initial) => {{
             let property = $properties.expect_one();
             let (value, _) = expect_property_name!(property, $property_name);
@@ -1219,10 +1224,12 @@ mod tests {
             .rule1 { height: inherit; }
             .rule2 { height: initial; }
             .rule3 { height: unset; }
+            .rule4 { height: -bevy-ignore; }
+            .rule5 { height: -BEVY-IGNORE !important; }
         "#;
 
         let items = parse(contents);
-        let [rule1, rule2, rule3] = items.expect_n_rule_set();
+        let [rule1, rule2, rule3, rule4, rule5] = items.expect_n_rule_set();
         assert_single_class_selector!(rule1, "rule1");
         assert_single_property!(rule1.declaration_block, "height", inherit);
 
@@ -1231,6 +1238,12 @@ mod tests {
 
         assert_single_class_selector!(rule3, "rule3");
         assert_single_property!(rule3.declaration_block, "height", unset);
+
+        assert_single_class_selector!(rule4, "rule4");
+        assert_single_property!(rule4.declaration_block, "height", ignore);
+
+        assert_single_class_selector!(rule5, "rule5");
+        assert_single_property!(rule5.declaration_block, "height", ignore);
     }
 
     #[test]
