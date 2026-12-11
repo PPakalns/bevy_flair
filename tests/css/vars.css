@@ -1,0 +1,23 @@
+* {
+    content: initial;
+}
+
+.define-a {
+    --v: "a";
+}
+
+.define-b {
+    --v: "b";
+}
+
+.define-grand {
+    --v: "grand";
+}
+
+.define-parent {
+    --v: "parent";
+}
+
+.content-from-var {
+    content: var(--v);
+}

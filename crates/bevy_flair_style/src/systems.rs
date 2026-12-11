@@ -41,13 +41,12 @@ pub(crate) fn reset_properties(
     property_registry: Res<PropertyRegistry>,
     static_computed_properties: Res<StaticPropertyMaps>,
     mut style_query: Query<(
-        EntityRefExcept<(StyleMarkers, StyleProperties, StyleVars)>,
+        EntityRefExcept<(StyleMarkers, StyleProperties)>,
         &mut StyleMarkers,
         &mut StyleProperties,
-        Option<&mut StyleVars>,
     )>,
 ) {
-    for (entity_ref, mut marker, mut properties, vars) in &mut style_query {
+    for (entity_ref, mut marker, mut properties) in &mut style_query {
         if !marker.needs_reset() {
             continue;
         }
@@ -84,9 +83,8 @@ pub(crate) fn reset_properties(
         }
 
         marker.finish_reset();
-        if let Some(mut vars) = vars {
-            vars.clear();
-        }
+        // `StyleVars` are intentionally kept: `calculate_styles_and_set_vars` diffs the new vars
+        // against them to decide whether descendants need their property values resolved again.
         properties.reset(&static_computed_properties);
     }
 }
